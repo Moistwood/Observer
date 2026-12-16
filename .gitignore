@@ -1,2 +1,13 @@
+.env
 mail.conf
+.venv/
 __pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+data/
+backups/
+*.db
+*.sqlite3

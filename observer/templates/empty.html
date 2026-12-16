@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ name }} · Observer</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .wrap { max-width: 720px; }
+
+  .back:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  {% if user %}
+  <div style="display:flex;justify-content:flex-end;gap:var(--s2);align-items:center;margin-bottom:var(--s3)">
+    <span style="font-size:12px;color:var(--text-3)">{{ user.username }}</span>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn" type="submit">退出</button>
+    </form>
+  </div>
+  {% endif %}
+  {% for f in flashes %}<div class="{{ f.kind }}" style="margin-bottom:var(--s4)">{{ f.message }}</div>{% endfor %}
+  <a class="back" href="/">&larr; 返回列表</a>
+
+  {% if not exists %}
+    <h1>{{ name }}</h1>
+    <div class="empty" style="margin-top: var(--s4)">
+      没有叫这个名字的监控项，可能已经被删掉了。
+    </div>
+
+  {% else %}
+    <div class="topbar" style="align-items: flex-start">
+      <div>
+        <h1>{{ name }}</h1>
+        <div class="sub">还没有成功抓到过内容</div>
+      </div>
+      <div class="ops">
+        <form method="post" action="/sites/{{ site_id }}/check">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn primary" type="submit">立即抓取一次</button>
+        </form>
+      </div>
+    </div>
+
+    {% if fails %}
+    <div class="err" style="margin-bottom: var(--s4)">
+      已连续 {{ fails }} 次抓取失败。常见原因：网址失效、被反爬拦了、或者选择器写错了。
+    </div>
+    {% endif %}
+
+    {% if runs %}
+    <div class="section-title">抓取记录（最近 {{ runs|length }} 次）</div>
+    <div class="card runs-wrap">
+      <table class="runs">
+        <thead>
+          <tr><th>时间</th><th>结果</th><th>字符数</th><th>耗时</th></tr>
+        </thead>
+        <tbody>
+          {% for r in runs %}
+          <tr>
+            <td class="mono">{{ r["ts"] }}</td>
+            <td class="{{ '' if r['ok'] else 'bad' }}">{% if r["ok"] %}{{ r["status"] }}{% else %}失败{% endif %}</td>
+            <td>{% if r["chars"] is not none %}{{ r["chars"] }}{% else %}-{% endif %}</td>
+            <td>{{ "%.2f"|format(r["cost"] or 0) }}s</td>
+          </tr>
+          {% if not r["ok"] and r["err"] %}
+          <tr><td colspan="4" class="err-text">{{ r["err"] }}</td></tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty" style="margin-top: var(--s4)">
+      这个站点还没有任何抓取记录。点一下「立即抓取一次」试试。
+    </div>
+    {% endif %}
+  {% endif %}
+</div>
+</body>
+</html>

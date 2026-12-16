@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · Observer</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .wrap { max-width: 400px; margin-top: 12vh; }
+  .card { padding: var(--s5); }
+  .actions { display: flex; gap: var(--s3); align-items: center; margin-top: var(--s4); }
+  .hint-inline { font-size: 12px; color: var(--text-3); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Observer</h1>
+  <div class="sub">网页内容监控器 · 登录</div>
+  {% for f in flashes %}<div class="{{ f.kind }}" style="margin-top:var(--s4)">{{ f.message }}</div>{% endfor %}
+
+  <div class="card" style="margin-top: var(--s4)">
+    {% if error %}<div class="err" style="margin-bottom: var(--s4)">{{ error }}</div>{% endif %}
+    <form method="post" action="/login">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="field">
+        <label>用户名</label>
+        <input type="text" name="username" value="{{ username }}" autocomplete="username" autofocus>
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input type="password" name="password" autocomplete="current-password">
+      </div>
+      <div class="actions">
+        <button class="btn primary" type="submit">登录</button>
+        <span class="hint-inline">初始账号见启动日志或 .env 配置</span>
+      </div>
+    </form>
+  </div>
+</div>
+</body>
+</html>

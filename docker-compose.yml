@@ -1,0 +1,66 @@
+# 生产部署参考：PostgreSQL + Web + 独立 Worker
+# 使用前：cp env.example .env 并修改 SECRET_KEY、ADMIN_PASSWORD、邮件配置、POSTGRES_PASSWORD
+name: observer
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: observer
+      POSTGRES_USER: observer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-observer-change-me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U observer -d observer"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://observer:${POSTGRES_PASSWORD:-observer-change-me}@db:5432/observer
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  web:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://observer:${POSTGRES_PASSWORD:-observer-change-me}@db:5432/observer
+      AUTO_MIGRATE: "false"
+      SCHEDULER_ENABLED: "false"
+      SESSION_HTTPS_ONLY: "false"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8001:8000"
+    restart: unless-stopped
+
+  worker:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://observer:${POSTGRES_PASSWORD:-observer-change-me}@db:5432/observer
+      AUTO_MIGRATE: "false"
+      SCHEDULER_ENABLED: "true"
+    command: ["worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:

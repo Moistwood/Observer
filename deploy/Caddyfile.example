@@ -1,0 +1,5 @@
+# 最简单的 HTTPS 反代：Caddy 自动申请证书
+# 配合 docker-compose 时后端地址为 127.0.0.1:8000
+observer.example.com {
+    reverse_proxy 127.0.0.1:8001
+}

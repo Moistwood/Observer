@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · Observer</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .wrap { max-width: 720px; }
+  .card { padding: var(--s5); margin-bottom: var(--s3); }
+  .actions { display: flex; gap: var(--s3); align-items: center; margin-top: var(--s4); }
+  .kv { display: grid; grid-template-columns: 180px 1fr; gap: var(--s2) var(--s3); font-size: 13px; }
+  .kv dt { color: var(--text-3); }
+  .kv dd { margin: 0; font-family: var(--mono); word-break: break-all; }
+  .row { display: flex; gap: var(--s3); }
+  .row .field { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  {% if user %}
+  <div style="display:flex;justify-content:flex-end;gap:var(--s2);align-items:center;margin-bottom:var(--s3)">
+    <span style="font-size:12px;color:var(--text-3)">{{ user.username }}</span>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn" type="submit">退出</button>
+    </form>
+  </div>
+  {% endif %}
+  {% for f in flashes %}<div class="{{ f.kind }}" style="margin-bottom:var(--s4)">{{ f.message }}</div>{% endfor %}
+  <a class="back" href="/">&larr; 返回列表</a>
+  <h1>设置</h1>
+  <div class="sub">配置通过环境变量 / .env 提供，修改后需重启服务</div>
+
+  <div class="section-title">当前配置</div>
+  <div class="card">
+    <dl class="kv">
+      <dt>数据库</dt><dd>{{ conf.database }}</dd>
+      <dt>SMTP 服务器</dt><dd>{{ conf.smtp_host }}:{{ conf.smtp_port }} ({{ conf.security }})</dd>
+      <dt>发件邮箱</dt><dd>{{ conf.sender or '未配置' }}</dd>
+      <dt>授权码</dt><dd>{{ '已配置（不显示）' if conf.auth_code_set else '未配置' }}</dd>
+      <dt>收件邮箱</dt><dd>{{ conf.receiver or '未配置' }}</dd>
+      <dt>邮件通知</dt><dd>{{ '可用' if conf.configured else '不可用：请在 .env 中配置 SMTP_SENDER / SMTP_AUTH_CODE / SMTP_RECEIVER' }}</dd>
+      <dt>定时调度</dt><dd>{{ '已启用' if conf.scheduler_enabled else '已关闭（SCHEDULER_ENABLED=false）' }}</dd>
+      <dt>默认检查间隔</dt><dd>{{ conf.default_interval_min }} 分钟</dd>
+      <dt>连续失败告警阈值</dt><dd>{{ conf.fail_alert_threshold }} 次</dd>
+      <dt>展示时区</dt><dd>{{ conf.display_tz }}</dd>
+      <dt>允许内网地址</dt><dd>{{ '是' if conf.allow_private_urls else '否' }}</dd>
+    </dl>
+    <div class="tip" style="margin-top: var(--s4)">
+      <b>授权码不是邮箱密码。</b>发件邮箱为 QQ 邮箱时：设置 → 账户 → 开启「POP3/SMTP 服务」→ 生成 16 位授权码，填到 <code>SMTP_AUTH_CODE</code>。
+    </div>
+  </div>
+
+  <div class="card">
+    <form method="post" action="/settings/test">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="hint" style="margin-bottom: var(--s3)">配好邮箱后可以发一封测试邮件，确认服务器、授权码和收件地址都没问题。</div>
+      <button class="btn" type="submit">发送测试邮件</button>
+    </form>
+  </div>
+
+  <div class="section-title">修改登录密码</div>
+  <div class="card">
+    <form method="post" action="/settings/password">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label>当前密码</label>
+        <input type="password" name="current_password" autocomplete="current-password">
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>新密码<span class="opt">至少 8 位</span></label>
+          <input type="password" name="new_password" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label>确认新密码</label>
+          <input type="password" name="confirm_password" autocomplete="new-password">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn primary" type="submit">修改密码</button>
+      </div>
+    </form>
+  </div>
+</div>
+</body>
+</html>
