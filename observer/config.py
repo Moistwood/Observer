@@ -39,6 +39,20 @@ class Settings(BaseSettings):
     scheduler_tick_seconds: int = 60
     default_interval_min: int = 30
     fail_alert_threshold: int = 3
+    # worker 标识，留空时自动生成 主机名:pid:随机串
+    worker_id: str = ""
+    # 站点认领租约（秒），worker 崩溃后超过该时间其他 worker 可重新认领
+    site_lease_seconds: int = 300
+    # 每轮 tick 一次认领的站点数上限
+    check_batch_size: int = 20
+    # 抓取失败后的指数退避上限（分钟），退避从 interval * 2^fail_streak 起
+    failure_backoff_max_min: int = 360
+
+    # 通知发件箱
+    notify_claim_seconds: int = 300
+    notify_max_attempts: int = 5
+    notify_retry_base_seconds: int = 60
+    notify_retry_max_seconds: int = 3600
 
     # 抓取
     fetch_timeout_seconds: int = 10

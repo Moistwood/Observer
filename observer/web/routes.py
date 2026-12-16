@@ -15,7 +15,7 @@ from ..security import hash_password, verify_password
 from ..services import notify, runner, stats
 from ..services.changes import summarize, timeline
 from ..services.notifications import dispatch_pending
-from ..services.runner import check_site
+from ..services.runner import SiteBusyError, check_site
 from ..timeutil import to_local
 from .deps import check_csrf, flash, render, require_user
 
@@ -283,7 +283,11 @@ def site_check(
     site = _get_site_or_404(session, site_id)
     name = site.name
     session.close()  # 抓取可能耗时较长，先释放连接
-    result = check_site(site_id, notify=False)
+    try:
+        result = check_site(site_id, notify=False)
+    except (LookupError, SiteBusyError) as exc:
+        flash(request, f"「{name}」未能检查：{exc}", "err")
+        return RedirectResponse(f"/sites/{site_id}", status_code=303)
     if result.ok:
         if result.changed:
             msg = "内容有变化，已保存新快照"

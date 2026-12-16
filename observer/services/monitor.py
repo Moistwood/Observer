@@ -4,12 +4,12 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from ..config import get_settings
+from ..config import Settings, get_settings
 from ..models import Change, DailyStat, Notification, Run, Site, Snapshot
 from ..timeutil import local_day, utcnow
 from . import fetcher
@@ -99,9 +99,31 @@ def _queue(
     )
 
 
+def _finish_site_check(site: Site, settings: Settings, when: datetime, *, ok: bool) -> None:
+    """安排下一次检查时间。
+
+    成功时按站点检查间隔；失败时按 fail_streak 指数退避（受 failure_backoff_max_min 限制），
+    避免故障站点每个 tick 都被反复重试。租约的释放由执行器 runner 负责。
+    """
+    base = max(1, site.interval_min or 60)
+    if ok:
+        minutes = base
+    else:
+        minutes = min(
+            max(1, settings.failure_backoff_max_min),
+            base * (2 ** max(0, (site.fail_streak or 1) - 1)),
+        )
+    site.next_check_at = when + timedelta(minutes=minutes)
+
+
 def check_one(session: Session, site: Site, *, notify: bool = True) -> CheckResult:
     """检查一个站点并记录。notify=False 用于手动抓取：只更新数据、不发通知。"""
     settings = get_settings()
+    # 锁住站点行：防止同一站点被并发检查时 Change.seq（max+1）互相覆盖。
+    # SQLite 不支持 FOR UPDATE，但其写锁已让写事务串行化。
+    session.execute(select(Site.id).where(Site.id == site.id).with_for_update())
+    # 等待行锁期间可能已被其他检查更新，重新读取站点最新状态
+    session.refresh(site)
     started = utcnow()
     t0 = time.perf_counter()
     prev_streak = site.fail_streak or 0
@@ -148,6 +170,7 @@ def check_one(session: Session, site: Site, *, notify: bool = True) -> CheckResu
             cost=cost,
         )
         prune_runs(session, site.id, settings.run_retention_per_site)
+        _finish_site_check(site, settings, started, ok=False)
         session.commit()
         logger.info("[失败] %s: %s", site.name, err)
         return CheckResult(
@@ -183,6 +206,7 @@ def check_one(session: Session, site: Site, *, notify: bool = True) -> CheckResu
             session, site.id, started, ok=True, changed=False, add_n=0, del_n=0, cost=cost
         )
         prune_runs(session, site.id, settings.run_retention_per_site)
+        _finish_site_check(site, settings, started, ok=True)
         session.commit()
         logger.info("[未变化/304] %s", site.name)
         return CheckResult(
@@ -269,6 +293,7 @@ def check_one(session: Session, site: Site, *, notify: bool = True) -> CheckResu
         cost=cost,
     )
     prune_runs(session, site.id, settings.run_retention_per_site)
+    _finish_site_check(site, settings, started, ok=True)
     session.commit()
     logger.info("[成功] %s 变化=%s", site.name, changed)
     return CheckResult(

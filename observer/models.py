@@ -33,6 +33,7 @@ class User(Base):
 
 class Site(Base):
     __tablename__ = "sites"
+    __table_args__ = (Index("ix_sites_next_check", "next_check_at", "leased_until"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
@@ -54,6 +55,10 @@ class Site(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+    # 数据库租约调度：next_check_at 为空表示从未检查、立即到期
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    leased_by: Mapped[str | None] = mapped_column(String(128))
+    leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Snapshot(Base):
@@ -130,10 +135,17 @@ class DailyStat(Base):
 
 
 class Notification(Base):
-    """通知发件箱：变化 / 连续失败 / 恢复。"""
+    """通知发件箱：变化 / 连续失败 / 恢复。
+
+    状态机：pending -> sending -> sent | pending（退避重试）| dead（超过最大重试）
+    另外 quiet 静默期或站点被删时直接标记 skipped。
+    """
 
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notifications_status", "status"),)
+    __table_args__ = (
+        Index("ix_notifications_status", "status"),
+        Index("ix_notifications_claim", "status", "next_attempt_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     site_id: Mapped[int] = mapped_column(
@@ -150,3 +162,6 @@ class Notification(Base):
     )
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -6,8 +6,8 @@
 
 - Web：FastAPI + Jinja2 服务端渲染 + Session 登录（单管理员）
 - 存储：SQLAlchemy + Alembic 迁移，默认 SQLite，生产可切 PostgreSQL
-- 调度：APScheduler 进程内调度，或通过独立 worker 进程运行
-- 通知：待发队列 + 汇总邮件（静默期、失败告警、恢复通知）
+- 调度：数据库租约认领到期站点（`UPDATE ... RETURNING`，PostgreSQL 下结合 `FOR UPDATE SKIP LOCKED`），多 worker 可水平扩展，崩溃后租约过期自动回收；抓取失败按指数退避
+- 通知：发件箱状态机 + 汇总邮件（静默期、失败告警、恢复通知；失败退避重试、超过上限进入死信）
 - 部署：Docker Compose（PostgreSQL + migrate + web + worker）
 
 ## 目录结构
@@ -78,6 +78,12 @@ run.py             本地启动入口
 | `SCHEDULER_ENABLED` | 当前进程是否运行定时调度（web 单进程部署时可 true；docker-compose 中由 worker 负责） |
 | `FAIL_ALERT_THRESHOLD` | 连续失败多少次发一次失败告警（默认 3） |
 | `DEFAULT_INTERVAL_MIN` | 新站点默认检查间隔（分钟） |
+| `WORKER_ID` | worker 标识，留空自动生成；多实例时建议显式设置 |
+| `SITE_LEASE_SECONDS` | 站点认领租约时长（秒，默认 300），worker 崩溃后过期可重新认领 |
+| `CHECK_BATCH_SIZE` | 每轮 tick 一次认领的站点数上限（默认 20） |
+| `FAILURE_BACKOFF_MAX_MIN` | 抓取失败退避上限（分钟，默认 360） |
+| `NOTIFY_MAX_ATTEMPTS` / `NOTIFY_RETRY_BASE_SECONDS` / `NOTIFY_RETRY_MAX_SECONDS` | 通知最大尝试次数、退避基数与上限（默认 5 次 / 60 秒 / 3600 秒） |
+| `NOTIFY_CLAIM_SECONDS` | 通知认领超时（秒，默认 300），worker 崩溃后遗留的 sending 可被回收 |
 | `ALLOW_PRIVATE_URLS` | 是否允许抓内网/本机地址，默认 `false` |
 | `DISPLAY_TZ` | 页面展示时区，默认 `Asia/Shanghai`（数据库统一存 UTC） |
 | `SESSION_HTTPS_ONLY` | 站点启用 HTTPS 后设为 `true` |
@@ -91,7 +97,13 @@ run.py             本地启动入口
 - 站点详情：快照时间线（字符数增减、行数、新增/删除行数、diff）、最近抓取记录。
 - 统计：最近 N 天汇总、失败次数 Top、内容长度分布。
 - 设置：只读展示当前配置与 SMTP 是否就绪、发送测试邮件、修改管理员密码。
-- 通知：站点变化、连续失败告警、恢复通知；变化通知受站点静默期约束；发送失败保留在队列中重试。
+- 通知：站点变化、连续失败告警、恢复通知；变化通知受站点静默期约束。通知走 outbox 状态机，发送失败按指数退避重试，超过 `NOTIFY_MAX_ATTEMPTS` 标记为 `dead`。
+
+### 调度与通知可靠性
+
+- **站点租约**：worker 用一条 `UPDATE ... RETURNING` 原子认领到期站点并写入 `leased_by` / `leased_until`；PostgreSQL 内层子查询带 `FOR UPDATE SKIP LOCKED`，多个 worker 不会认领同一站点也不会互相阻塞。检查结束后释放租约并更新 `next_check_at`；失败时 `next_check_at = now + interval * 2^(fail_streak-1)`（封顶 `FAILURE_BACKOFF_MAX_MIN`）。手动单站检查同样需要先拿到租约。
+- **变更并发安全**：检查前对站点行加 `FOR UPDATE` 行锁并刷新站点状态，避免并发检查同一站点时 `Change.seq = max + 1` 撞主键。
+- **通知发件箱**：`pending → sending → sent | pending（退避重试）| dead`，也可被标记为 `skipped`（静默期内或站点已删除）。认领通知时原子更新为 `sending` 并递增 `attempts`；若 worker 崩溃，`claimed_at` 超过 `NOTIFY_CLAIM_SECONDS` 的记录会被重新认领。
 
 ## 旧版数据迁移
 

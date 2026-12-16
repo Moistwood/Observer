@@ -164,10 +164,21 @@ def test_notification_queue_and_dispatch(db, monkeypatch):
         n = session.get(Notification, pending[0].id)
         assert n.status == "pending" and n.error == "smtp down"
 
-        # 静默期过后重试成功
+        # 失败后进入退避：未到 next_attempt_at 时不会再被认领
         site = session.get(Site, site.id)
         session.commit()
+        n = session.get(Notification, n.id)
+        assert n.attempts == 1 and n.next_attempt_at is not None
         monkeypatch.setattr(notifications.notify, "send", fake_send)
+        res = notifications.dispatch_pending()
+        assert res["sent"] == 0 and res["failed"] == 0
+        session.expire_all()
+        assert session.get(Notification, n.id).attempts == 1
+
+        # 退避到期后重试成功
+        n = session.get(Notification, n.id)
+        n.next_attempt_at = monitor.utcnow() - timedelta(seconds=1)
+        session.commit()
         res = notifications.dispatch_pending()
         assert res["sent"] == 1
         session.expire_all()
