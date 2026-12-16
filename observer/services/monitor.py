@@ -81,6 +81,20 @@ def prune_runs(session: Session, site_id: int, keep: int) -> None:
         session.execute(delete(Run).where(Run.id.in_(ids)))
 
 
+def prune_snapshots(session: Session, site_id: int, keep: int) -> None:
+    """每个站点只保留最近 keep 条快照；keep<=0 表示不清理。"""
+    if keep <= 0:
+        return
+    ids = session.scalars(
+        select(Snapshot.id)
+        .where(Snapshot.site_id == site_id)
+        .order_by(Snapshot.captured_at.desc(), Snapshot.id.desc())
+        .offset(max(1, keep))
+    ).all()
+    if ids:
+        session.execute(delete(Snapshot).where(Snapshot.id.in_(ids)))
+
+
 def _queue(
     session: Session,
     site: Site,
@@ -244,6 +258,7 @@ def check_one(session: Session, site: Site, *, notify: bool = True) -> CheckResu
     add_n = del_n = 0
     if changed:
         session.add(Snapshot(site_id=site.id, content=text, captured_at=started))
+        prune_snapshots(session, site.id, settings.snapshot_retention_per_site)
         seq = (
             session.scalar(
                 select(func.coalesce(func.max(Change.seq), 0)).where(

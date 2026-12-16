@@ -4,7 +4,8 @@
 相比旧版新增：
 - 校验目标地址，默认拒绝内网/回环地址（防 SSRF），重定向逐跳校验；
 - 非 2xx 直接抛错（旧版会把错误页当内容）；
-- 支持 ETag / Last-Modified 条件请求，304 视为未变化。
+- 支持 ETag / Last-Modified 条件请求，304 视为未变化；
+- 流式读取响应体，超过 20MB 上限立即中断，不把超大响应当完整内容读进内存。
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, UnicodeDammit
 
 from ..config import get_settings
 
@@ -72,28 +73,39 @@ def validate_url(url: str, allow_private: bool | None = None) -> None:
             )
 
 
+def _too_large() -> FetchError:
+    return FetchError(f"响应内容超过 {MAX_RESPONSE_BYTES // (1024 * 1024)}MB 上限")
+
+
 def _get(url, headers, timeout, allow_private, max_redirects=MAX_REDIRECTS):
     current = url
     for _ in range(max_redirects + 1):
         validate_url(current, allow_private)
-        r = requests.get(
+        with requests.get(
             current,
             timeout=timeout,
             headers=headers,
             allow_redirects=False,
-        )
-        if r.is_redirect or r.status_code in (301, 302, 303, 307, 308):
-            location = r.headers.get("Location")
-            if not location:
-                r.raise_for_status()
-            current = urljoin(current, location)
-            continue
-        content = r.content
-        if len(content) > MAX_RESPONSE_BYTES:
-            raise FetchError(
-                f"响应内容超过 {MAX_RESPONSE_BYTES // (1024 * 1024)}MB 上限"
-            )
-        return r, content
+            stream=True,
+        ) as r:
+            if r.is_redirect or r.status_code in (301, 302, 303, 307, 308):
+                location = r.headers.get("Location")
+                if not location:
+                    r.raise_for_status()
+                current = urljoin(current, location)
+                continue
+            declared = (r.headers.get("Content-Length") or "").strip()
+            if declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+                raise _too_large()
+            # 分块读取并在累计超过上限时立即断开，避免恶意/超大响应占满内存
+            chunks = bytearray()
+            for chunk in r.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                chunks.extend(chunk)
+                if len(chunks) > MAX_RESPONSE_BYTES:
+                    raise _too_large()
+            return r, bytes(chunks)
     raise FetchError("重定向次数过多")
 
 
@@ -185,7 +197,11 @@ def _parse(r, content: bytes, sel=None, keys=None):
         digest = hashlib.sha256(content).hexdigest()
         return f"[二进制] {len(content)} bytes sha256={digest}", None
 
-    text = content.decode(r.apparent_encoding or "utf-8", errors="replace")
+    try:
+        dammit = UnicodeDammit(content, is_html=False)
+        text = dammit.unicode_markup or content.decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 - 编码探测失败时退回 UTF-8
+        text = content.decode("utf-8", errors="replace")
     # 有些接口给的是 text/plain，内容却是 JSON
     stripped = text.strip()
     if stripped[:1] in ("{", "["):

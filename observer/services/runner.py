@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
@@ -11,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from .. import metrics
 from ..config import get_settings
 from ..db import get_session_factory
 from ..models import Site
@@ -151,14 +153,19 @@ def check_site(
                 raise LookupError(f"站点不存在: id={site_id}")
             raise SiteBusyError(f"站点 id={site_id} 正在被其他任务检查，请稍后再试")
     session: Session = get_session_factory()()
+    started = time.perf_counter()
+    label = "error"
     try:
         site = session.get(Site, site_id)
         if site is None:
             raise LookupError(f"站点不存在: id={site_id}")
-        return check_one(session, site, notify=notify)
+        result = check_one(session, site, notify=notify)
+        label = "changed" if result.changed else ("ok" if result.ok else "failed")
+        return result
     finally:
         session.close()
         release_site_lease(site_id)
+        metrics.observe_check(label, time.perf_counter() - started)
 
 
 def _check_batch(site_ids: list[int], *, notify: bool) -> dict:

@@ -8,6 +8,8 @@
 - 存储：SQLAlchemy + Alembic 迁移，默认 SQLite，生产可切 PostgreSQL
 - 调度：数据库租约认领到期站点（`UPDATE ... RETURNING`，PostgreSQL 下结合 `FOR UPDATE SKIP LOCKED`），多 worker 可水平扩展，崩溃后租约过期自动回收；抓取失败按指数退避
 - 通知：发件箱状态机 + 汇总邮件（静默期、失败告警、恢复通知；失败退避重试、超过上限进入死信）
+- 可观测：`/metrics` 暴露 Prometheus 文本指标（HTTP 请求数/耗时直方图、站点检查结果/耗时、通知发送结果、队列堆积 gauge），`/healthz` 存活探针、`/readyz` 就绪探针（数据库不可用返回 503）
+- 安全与健壮性：流式读取响应并在超过 20MB 时立即中断；登录失败按（IP + 用户名）滑动窗口限流；可选快照保留条数
 - 部署：Docker Compose（PostgreSQL + migrate + web + worker）
 
 ## 目录结构
@@ -19,15 +21,16 @@ observer/
   models.py        ORM 模型
   migrate.py       程序内执行 Alembic 迁移
   security.py      密码哈希、初始管理员
+  metrics.py       轻量 Prometheus 指标（无第三方依赖）
   timeutil.py      时间戳与展示时区
-  main.py          FastAPI 入口（lifespan：迁移、管理员、调度器）
+  main.py          FastAPI 入口（lifespan：迁移、管理员、调度器；HTTP 指标中间件）
   worker.py        独立调度进程
   cli.py           命令行工具
   services/        抓取 fetcher / 比对 diff / 检查 monitor / 通知 notifications / 调度 scheduler / ETL / 统计
   web/             页面路由、登录、CSRF、模板渲染
   templates/       页面模板
 migrations/        Alembic 迁移脚本
-scripts/           import_sqlite.py（旧库导入）、backup.sh（备份）
+scripts/           import_sqlite.py（旧库导入）、backup.sh（备份）、benchmark.py（本地压测）
 tests/             pytest 测试
 deploy/            nginx / Caddy 反向代理示例
 run.py             本地启动入口
@@ -87,6 +90,8 @@ run.py             本地启动入口
 | `ALLOW_PRIVATE_URLS` | 是否允许抓内网/本机地址，默认 `false` |
 | `DISPLAY_TZ` | 页面展示时区，默认 `Asia/Shanghai`（数据库统一存 UTC） |
 | `SESSION_HTTPS_ONLY` | 站点启用 HTTPS 后设为 `true` |
+| `SNAPSHOT_RETENTION_PER_SITE` | 每个站点保留的快照条数，`0`（默认）表示全部保留；调小后 ETL 只能重算保留窗口内的变化 |
+| `LOGIN_MAX_FAILURES` / `LOGIN_WINDOW_SECONDS` | 登录失败限流：同一（IP + 用户名）在窗口内失败达到上限后暂时锁定（默认 5 次 / 300 秒） |
 
 旧版 `mail.conf` 不再读取；`.gitignore` 已忽略 `.env` 与 `mail.conf`。
 
@@ -104,6 +109,37 @@ run.py             本地启动入口
 - **站点租约**：worker 用一条 `UPDATE ... RETURNING` 原子认领到期站点并写入 `leased_by` / `leased_until`；PostgreSQL 内层子查询带 `FOR UPDATE SKIP LOCKED`，多个 worker 不会认领同一站点也不会互相阻塞。检查结束后释放租约并更新 `next_check_at`；失败时 `next_check_at = now + interval * 2^(fail_streak-1)`（封顶 `FAILURE_BACKOFF_MAX_MIN`）。手动单站检查同样需要先拿到租约。
 - **变更并发安全**：检查前对站点行加 `FOR UPDATE` 行锁并刷新站点状态，避免并发检查同一站点时 `Change.seq = max + 1` 撞主键。
 - **通知发件箱**：`pending → sending → sent | pending（退避重试）| dead`，也可被标记为 `skipped`（静默期内或站点已删除）。认领通知时原子更新为 `sending` 并递增 `attempts`；若 worker 崩溃，`claimed_at` 超过 `NOTIFY_CLAIM_SECONDS` 的记录会被重新认领。
+
+### 可观测性与健壮性
+
+- **指标**：`GET /metrics` 返回 Prometheus 文本格式。HTTP 中间件按路由模板（如 `/sites/{site_id}`，避免路径参数导致标签爆炸）统计请求数与耗时直方图；站点检查记录 `observer_checks_total{result}`（`changed` / `ok` / `failed` / `error`）与耗时；通知记录 `observer_notifications_total{result}`；抓取时查询数据库得到当前 pending / dead 通知数和到期站点数 gauge。指标只包含聚合计数，不含站点 URL，该端点默认不要求登录（若暴露公网请在反向代理限制）。
+- **探针**：`/healthz` 存活探针（检查数据库连通性）；`/readyz` 就绪探针，数据库异常时返回 503。
+- **抓取资源保护**：`fetcher._get` 使用 `stream=True` 分块读取，先检查 `Content-Length`，累计读取超过 20MB 立即抛出 `FetchError` 并关闭连接，不再先把完整响应读入内存；同时保留重定向逐跳 SSRF 校验和条件请求（ETag / Last-Modified → 304）。
+- **登录限流**：失败记录写入 `login_attempts` 表（迁移 0003），多 worker 共享同一计数；成功登录会清除该（IP + 用户名）的失败记录。
+- **快照保留**：默认保留全部快照；如需控制磁盘，可设置 `SNAPSHOT_RETENTION_PER_SITE=N`，每次产生新快照后只保留最近 N 条（注意 `etl` 重算历史变化依赖快照，调小后更早的变化记录会在重算时丢失）。
+
+### 压测
+
+`scripts/benchmark.py` 在本地启动一个可控 mock HTTP 服务（带 ETag、2KB 页面），通过真实 `runner.check_all` 链路跑三轮：首次抓取（全部 changed）、条件请求（全部 304）、内容变化（全部 changed），并输出耗时、吞吐、`Run.cost` 分位数与行数。
+
+```bat
+:: 临时 SQLite
+.venv\Scripts\python.exe scripts\benchmark.py --sites 100 --workers 4
+
+:: 指向已迁移的 PostgreSQL（示例）
+.venv\Scripts\python.exe scripts\benchmark.py --sites 500 --workers 8 --batch-size 50 ^
+  --database-url postgresql+psycopg://observer:密码@127.0.0.1:5432/observer
+```
+
+本机（Windows 11 + Python 3.12，PostgreSQL 16 容器，mock 服务同机；仅反映平台自身调度/抓取/写入开销，不代表公网延迟）实测：
+
+| 场景 | 首次抓取 | 条件请求(304) | 内容变化 |
+| --- | --- | --- | --- |
+| 100 站点 / 4 线程 / 批次 20（PostgreSQL 16） | 1.46s（68.3 sites/s） | 1.23s（81.3 sites/s） | 1.33s（75.2 sites/s） |
+| 500 站点 / 8 线程 / 批次 50（PostgreSQL 16） | 7.30s（68.5 sites/s） | 7.02s（71.2 sites/s） | 6.57s（76.0 sites/s） |
+
+- 500 站点场景下单站检查耗时（`Run.cost`，含 HTTP 抓取与数据库写入前的处理）：avg 15.7ms，p50 15.0ms，p95 24.3ms，p99 29.1ms。
+- 对比：同一台机器上 SQLite 跑 100 站点 / 4 线程，首次抓取 3.50s（28.6 sites/s），条件请求 3.13s（31.9 sites/s）——SQLite 写锁串行化是瓶颈，生产建议使用 PostgreSQL（与 docker-compose 一致）。
 
 ## 旧版数据迁移
 
@@ -153,7 +189,10 @@ docker compose ps
 
 ```bat
 .venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m ruff check .
 ```
+
+当前共 25 个测试，覆盖登录/CSRF、增删改查、通知 outbox 重试与死信、站点租约认领与失败退避、流式抓取超限中断、快照保留、指标渲染与 `/metrics`、`/readyz`、登录限流。
 
 ## 备份
 

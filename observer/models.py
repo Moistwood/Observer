@@ -31,6 +31,19 @@ class User(Base):
     )
 
 
+class LoginAttempt(Base):
+    """登录失败记录：用于按（来源 IP + 用户名）做滑动窗口限流，数据库共享、多 worker 一致。"""
+
+    __tablename__ = "login_attempts"
+    __table_args__ = (Index("ix_login_attempts_key_time", "key", "attempted_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(255), nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 class Site(Base):
     __tablename__ = "sites"
     __table_args__ = (Index("ix_sites_next_check", "next_check_at", "leased_until"),)

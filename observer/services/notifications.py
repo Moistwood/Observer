@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
+from .. import metrics
 from ..config import Settings, get_settings
 from ..db import get_session_factory
 from ..models import Notification, Site
@@ -161,6 +162,7 @@ def dispatch_pending() -> dict:
 
         if not sendable:
             session.commit()
+            metrics.observe_notification("skipped", skipped)
             return {"sent": 0, "skipped": skipped, "failed": 0, "dead": 0}
 
         message, subject = compose_digest(sendable)
@@ -176,6 +178,8 @@ def dispatch_pending() -> dict:
                     site.last_notified_at = now
             session.commit()
             logger.info("通知已发送: %s（%d 条）", subject, len(sendable))
+            metrics.observe_notification("sent", len(sendable))
+            metrics.observe_notification("skipped", skipped)
             return {"sent": len(sendable), "skipped": skipped, "failed": 0, "dead": 0}
 
         max_attempts = max(1, settings.notify_max_attempts)
@@ -197,6 +201,9 @@ def dispatch_pending() -> dict:
         logger.warning(
             "通知发送失败: %s（%d 条进入退避/死信，dead=%d）", err, len(sendable), dead
         )
+        metrics.observe_notification("failed", len(sendable) - dead)
+        metrics.observe_notification("dead", dead)
+        metrics.observe_notification("skipped", skipped)
         return {"sent": 0, "skipped": skipped, "failed": len(sendable), "dead": dead}
     finally:
         session.close()

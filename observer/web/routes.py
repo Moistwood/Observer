@@ -4,10 +4,11 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import delete, select, text
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
+from .. import metrics
 from ..config import get_settings
 from ..db import get_db
 from ..models import Change, DailyStat, Notification, Run, Site, Snapshot, User
@@ -16,7 +17,7 @@ from ..services import notify, runner, stats
 from ..services.changes import summarize, timeline
 from ..services.notifications import dispatch_pending
 from ..services.runner import SiteBusyError, check_site
-from ..timeutil import to_local
+from ..timeutil import to_local, utcnow
 from .deps import check_csrf, flash, render, require_user
 
 logger = logging.getLogger("observer.web")
@@ -402,6 +403,58 @@ def password_change(
 def healthz(session: Session = Depends(get_db)):
     session.execute(text("SELECT 1"))
     return {"status": "ok", "app": get_settings().app_name}
+
+
+@router.get("/readyz")
+def readyz(session: Session = Depends(get_db)):
+    """就绪探针：数据库不可用时返回 503，便于编排系统摘除流量。"""
+    try:
+        session.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001 - 探针失败只需要返回不可用
+        return JSONResponse({"status": "unavailable", "app": get_settings().app_name}, status_code=503)
+    return {"status": "ready", "app": get_settings().app_name}
+
+
+@router.get("/metrics", include_in_schema=False)
+def prometheus_metrics(session: Session = Depends(get_db)):
+    """Prometheus 文本格式指标；系统指标 + 抓取时的队列堆积快照。"""
+    now = utcnow()
+    pending = (
+        session.scalar(
+            select(func.count())
+            .select_from(Notification)
+            .where(Notification.status == "pending")
+        )
+        or 0
+    )
+    dead = (
+        session.scalar(
+            select(func.count())
+            .select_from(Notification)
+            .where(Notification.status == "dead")
+        )
+        or 0
+    )
+    due = (
+        session.scalar(
+            select(func.count())
+            .select_from(Site)
+            .where(or_(Site.next_check_at.is_(None), Site.next_check_at <= now))
+        )
+        or 0
+    )
+    body = metrics.render(
+        {
+            "observer_notifications_pending": pending,
+            "observer_notifications_dead": dead,
+            "observer_sites_due": due,
+        }
+    )
+    return Response(
+        body,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+        headers={"cache-control": "no-store"},
+    )
 
 
 # 备用：需要时手动触发通知发送（当前调度器每分钟自动发送）

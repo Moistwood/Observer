@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     session_https_only: bool = False
     admin_username: str = "admin"
     admin_password: str = ""
+    # 登录限流：同一（IP + 用户名）在窗口内失败超过次数后暂时锁定
+    login_max_failures: int = 5
+    login_window_seconds: int = 300
 
     # 邮件通知
     smtp_host: str = "smtp.qq.com"
@@ -62,6 +65,8 @@ class Settings(BaseSettings):
     # 展示与存储整理
     display_tz: str = "Asia/Shanghai"
     run_retention_per_site: int = 500
+    # 每个站点保留的快照条数；0 表示不清理（ETL 重算历史变化依赖快照）
+    snapshot_retention_per_site: int = 0
     pending_notification_limit: int = 50
 
 
