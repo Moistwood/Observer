@@ -1,16 +1,20 @@
 # Observer
 
-站点变更检测工具：定时抓取网页 / JSON 接口 / RSS，比较内容变化，保存快照历史，并通过邮件通知。
+> 多 worker 站点变更检测与告警平台：定时抓取网页 / JSON / RSS，检测内容变化、保存快照历史，并通过邮件发送变化通知与失败告警。
 
-当前版本已从「单文件 SQLite + pywebview 桌面窗口」升级为传统后端项目：
+**技术栈**：Python · FastAPI · Jinja2 · SQLAlchemy 2.0 · Alembic · PostgreSQL / SQLite · Docker Compose · Prometheus
 
-- Web：FastAPI + Jinja2 服务端渲染 + Session 登录（单管理员）
-- 存储：SQLAlchemy + Alembic 迁移，默认 SQLite，生产可切 PostgreSQL
-- 调度：数据库租约认领到期站点（`UPDATE ... RETURNING`，PostgreSQL 下结合 `FOR UPDATE SKIP LOCKED`），多 worker 可水平扩展，崩溃后租约过期自动回收；抓取失败按指数退避
-- 通知：发件箱状态机 + 汇总邮件（静默期、失败告警、恢复通知；失败退避重试、超过上限进入死信）
-- 可观测：`/metrics` 暴露 Prometheus 文本指标（HTTP 请求数/耗时直方图、站点检查结果/耗时、通知发送结果、队列堆积 gauge），`/healthz` 存活探针、`/readyz` 就绪探针（数据库不可用返回 503）
-- 安全与健壮性：流式读取响应并在超过 20MB 时立即中断；登录失败按（IP + 用户名）滑动窗口限流；可选快照保留条数
-- 部署：Docker Compose（PostgreSQL + migrate + web + worker）
+**核心亮点**
+
+- **多 worker 租约调度**：基于 PostgreSQL 行锁租约（`UPDATE ... RETURNING` + `FOR UPDATE SKIP LOCKED`）认领到期站点，支持水平扩展、崩溃租约回收与失败指数退避；本地 mock 压测 500 站点 / 8 线程单轮 6.6–7.3s，单站检查 P95 24ms。
+- **可靠通知投递**：outbox 状态机（`pending → sending → sent / 退避重试 / dead`），原子认领、超时回收、汇总邮件与静默期；站点检查加行锁并修复多 worker 下 `Change.seq` 并发冲突。
+- **抓取安全与性能**：重定向逐跳 SSRF 校验（默认禁止内网地址）、ETag / Last-Modified 条件请求（304 跳过解析与写库）、20MB 流式截断，降低无效计算与内存占用。
+- **工程化与可观测性**：FastAPI + SQLAlchemy + Alembic 分层，Docker Compose 编排 PostgreSQL / migrate / web / worker；提供 Prometheus 指标、`/healthz` `/readyz`、登录失败限流与快照保留策略。
+- **测试与压测**：25 项 pytest 测试全部通过、ruff 检查通过；同机对比 SQLite，PostgreSQL 吞吐提升约 2.4×（68.5 vs 28.6 sites/s）。
+
+**目录**：[功能特性](#功能) · [本地运行](#本地运行windows) · [Docker 部署](#docker-部署) · [压测](#压测) · [测试](#测试)
+
+项目从早期的「单文件 SQLite + pywebview 桌面窗口」升级为多实例后端服务，支持 Web 页面（单管理员 Session 登录，含 CSRF 防护）、站点与快照管理、变化 diff、统计页、命令行工具与旧库导入。
 
 ## 目录结构
 
