@@ -14,7 +14,7 @@
 
 **目录**：[功能特性](#功能) · [本地运行](#本地运行windows) · [Docker 部署](#docker-部署) · [压测](#压测) · [测试](#测试)
 
-项目从我自己先实现的早期「单文件 SQLite + pywebview 桌面 MVP」继续迭代为多实例后端服务，支持 Web 页面（单管理员 Session 登录，含 CSRF 防护）、站点与快照管理、变化 diff、统计页、命令行工具与旧库导入。
+项目最早是我自己写的「单文件 SQLite + pywebview 桌面版」，后来扩展为多实例后端服务，支持 Web 页面（单管理员 Session 登录，含 CSRF 防护）、站点与快照管理、变化 diff、统计页、命令行工具与旧库导入。
 
 ## 目录结构
 
@@ -209,6 +209,6 @@ docker compose ps
 - 生产环境请使用 HTTPS，并把 `SECRET_KEY` 换成随机值。
 - 默认禁止抓取内网地址；仅在你完全信任运行环境时才考虑 `ALLOW_PRIVATE_URLS=true`。
 
-## 早期 MVP 代码说明
+## 早期版本代码说明
 
-早期 MVP 的单文件/桌面实现（`app.py`、`web.py`、`db.py` 等，均由我自己实现）已从仓库移除，需要参考时可查看提交 `aff1df3` 及之前的 git 历史。新后端不依赖旧代码；旧版 SQLite 数据通过上面的 `scripts/import_sqlite.py` 导入。
+早期单文件/桌面实现（`app.py`、`web.py`、`db.py` 等，均由我自己实现）已从仓库移除，需要参考时可查看提交 `aff1df3` 及之前的 git 历史。新后端不依赖旧代码；旧版 SQLite 数据通过上面的 `scripts/import_sqlite.py` 导入。
